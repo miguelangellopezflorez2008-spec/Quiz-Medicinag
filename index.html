@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>MedQuiz — Simulatore di Quiz Medici</title>
+<meta name="description" content="Simulatore di quiz medici: carica un JSON e allenati con domande randomizzate." />
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/lucide-static@latest/font/lucide.css" />
+<style type="text/tailwindcss">
+  @theme {
+    --color-teal: #2cc6c0;
+    --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  }
+  html, body { background: #020617; color: #e2e8f0; font-family: "Inter", sans-serif; -webkit-font-smoothing: antialiased; }
+  .btn-teal { background: #2cc6c0; color: #001b1a; }
+  .btn-teal:hover { opacity: .9; }
+  .ring-teal:focus { outline: none; border-color: #2cc6c0; box-shadow: 0 0 0 3px rgba(44,198,192,.25); }
+  .fade-in { animation: fadeIn .35s ease-out both; }
+  .pop-in { animation: popIn .3s cubic-bezier(.2,.9,.3,1.2) both; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  @keyframes popIn { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: scale(1); } }
+  .opt-btn { transition: all .18s ease; }
+  .opt-btn:not(:disabled):hover { transform: translateY(-1px); border-color: rgba(44,198,192,.55); }
+  .opt-btn:not(:disabled):active { transform: scale(.99); }
+  ::selection { background: rgba(44,198,192,.4); }
+  /* scrollbar */
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 8px; }
+</style>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-200">
+<div class="mx-auto w-full max-w-2xl px-4 py-6 sm:py-10">
+  <header class="mb-6 flex items-center gap-3 sm:mb-8">
+    <div class="flex h-10 w-10 items-center justify-center rounded-xl text-lg font-bold text-black shadow-lg"
+         style="background:#2cc6c0; box-shadow: 0 8px 24px -8px #2cc6c0;">M</div>
+    <div>
+      <h1 class="text-lg font-bold tracking-tight sm:text-xl">MedQuiz</h1>
+      <p class="text-xs text-slate-400">Simulatore di quiz medici</p>
+    </div>
+  </header>
+  <main id="app"></main>
+</div>
+<template id="tpl-upload">
+  <section class="rounded-2xl border border-slate-800/80 bg-slate-900/60 p-6 shadow-xl sm:p-8 fade-in">
+    <h2 class="text-xl font-semibold tracking-tight sm:text-2xl">Carica il tuo quiz</h2>
+    <p class="mt-1 text-sm text-slate-400">
+      Seleziona un file <span class="font-mono text-slate-200">dati.json</span> con le domande.
+      Le domande e le opzioni verranno mescolate automaticamente.
+    </p>
+    <label id="dropzone"
+      class="mt-6 flex cursor-pointer flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed border-slate-700 bg-slate-800/30 px-6 py-10 text-center transition-colors hover:bg-slate-800/60">
+      <div class="flex h-12 w-12 items-center justify-center rounded-full" style="background:rgba(44,198,192,.13); color:#2cc6c0;">
+        <i class="lucide lucide-upload text-xl"></i>
+      </div>
+      <div>
+        <p class="text-sm font-medium">Trascina qui il file o <span style="color:#2cc6c0">sfoglia</span></p>
+        <p class="mt-1 text-xs text-slate-400">Solo file .json</p>
+      </div>
+      <input id="file-input" type="file" accept="application/json,.json" class="hidden" />
+    </label>
+    <p id="file-name" class="mt-3 text-xs text-slate-400 hidden"></p>
+    <div id="upload-error" class="mt-4 hidden rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-200"></div>
+    <details class="mt-6 rounded-lg border border-slate-800 bg-slate-800/30 px-4 py-3 text-sm">
+      <summary class="cursor-pointer font-medium">Formato JSON atteso</summary>
+<pre class="mt-3 overflow-auto rounded-md bg-slate-950/60 p-3 text-xs leading-relaxed text-slate-400">[
+  {
+    "tipo": "multipla",
+    "domanda": "Qual è ...?",
+    "opzioni": ["A", "B", "C", "D"],
+    "corretta": "B",
+    "spiegazione": "Perché ..."
+  },
+  {
+    "tipo": "completamento",
+    "domanda": "Il farmaco ___ è un ...",
+    "parola_chiave": "ibuprofene",
+    "spiegazione": "..."
+  }
+]</pre>
+    </details>
+  </section>
+</template>
+<script>
+(function () {
+  "use strict";
+  const TEAL = "#2cc6c0";
+  const ALLOWED = ["multipla","causa_effetto","diagnosi_differenziale","gestione_clinica","completamento"];
+  const TYPE_LABEL = {
+    multipla: "Multipla",
+    causa_effetto: "Causa / Effetto",
+    diagnosi_differenziale: "Diagnosi Differenziale",
+    gestione_clinica: "Gestione Clinica",
+    completamento: "Completamento",
+  };
+  const app = document.getElementById("app");
+  // ---------- State ----------
+  const state = {
+    stage: "upload", // upload | quiz | results
+    source: [],
+    questions: [],
+    index: 0,
+    selected: null,
+    revealed: false,
+    answers: [],
+    fileName: "",
+  };
+  // ---------- Utils ----------
+  function normalizeText(s) {
+    return (s ?? "").toString().toLowerCase().trim()
+      .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .replace(/[.,;:!?¿¡"'`´()\[\]{}]/g, "")
+      .replace(/\s+/g, " ");
+  }
+  function shuffle(arr) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+  function resolveCorrectIndex(opzioni, corretta) {
+    if (corretta === undefined || corretta === null) return 0;
+    if (typeof corretta === "number") return Math.max(0, Math.min(opzioni.length - 1, corretta));
+    const c = corretta.toString().trim();
+    if (/^[a-zA-Z]$/.test(c)) {
+      const idx = c.toLowerCase().charCodeAt(0) - 97;
+      if (idx >= 0 && idx < opzioni.length) return idx;
+    }
+    if (/^\d+$/.test(c)) {
+      const idx = parseInt(c, 10);
+      if (idx >= 0 && idx < opzioni.length) return idx;
+      if (idx - 1 >= 0 && idx - 1 < opzioni.length) return idx - 1;
+    }
+    const target = normalizeText(c);
+    const found = opzioni.findIndex(o => normalizeText(o) === target);
+    return found >= 0 ? found : 0;
+  }
+  function parseQuiz(input) {
+    let arr = [];
+    if (Array.isArray(input)) arr = input;
+    else if (input && typeof input === "object") {
+      if (Array.isArray(input.domande)) arr = input.domande;
+      else if (Array.isArray(input.questions)) arr = input.questions;
+      else if (Array.isArray(input.quiz)) arr = input.quiz;
+      else throw new Error("JSON non riconosciuto: serve un array di domande.");
+    } else throw new Error("JSON non valido.");
+    const out = [];
+    arr.forEach((q, i) => {
+      if (!q || typeof q !== "object") return;
+      const tipoRaw = (q.tipo || "").toString().toLowerCase().trim();
+      const tipo = ALLOWED.includes(tipoRaw) ? tipoRaw : "multipla";
+      const domanda = (q.domanda || "").toString().trim();
+      if (!domanda) return;
+      const spiegazione = (q.spiegazione || "").toString().trim();
+      if (tipo === "completamento") {
+        const raw = q.parola_chiave;
+        const kws = Array.isArray(raw) ? raw.map(String) : (raw ? [String(raw)] : []);
+        if (!kws.length) return;
+        out.push({ id: "q-"+i, tipo, domanda, keywords: kws, spiegazione });
+      } else {
+        const opzioni = Array.isArray(q.opzioni) ? q.opzioni.map(String) : [];
+        if (opzioni.length < 2) return;
+        const correctIndex = resolveCorrectIndex(opzioni, q.corretta ?? q.risposta_corretta);
+        out.push({ id: "q-"+i, tipo, domanda, opzioni, correctIndex, spiegazione });
+      }
+    });
+    if (!out.length) throw new Error("Nessuna domanda valida trovata nel file.");
+    return out;
+  }
+  function shuffleQuiz(qs) {
+    return shuffle(qs).map(q => {
+      if (!q.opzioni || q.correctIndex === undefined) return Object.assign({}, q);
+      const correctText = q.opzioni[q.correctIndex];
+      const newOpts = shuffle(q.opzioni);
+      return Object.assign({}, q, { opzioni: newOpts, correctIndex: newOpts.indexOf(correctText) });
+    });
+  }
+  function checkCompletamento(input, keywords) {
+    const n = normalizeText(input);
+    if (!n) return false;
+    return keywords.some(k => {
+      const nk = normalizeText(k);
+      return nk === n || (nk.length > 2 && n.includes(nk));
+    });
+  }
+  // ---------- Rendering ----------
+  function clear() { app.innerHTML = ""; }
+  function renderUpload(errMsg) {
+    clear();
+    const tpl = document.getElementById("tpl-upload");
+    app.appendChild(tpl.content.cloneNode(true));
+    const fileInput = document.getElementById("file-input");
+    const dropzone = document.getElementById("dropzone");
+    const fileNameEl = document.getElementById("file-name");
+    const errEl = document.getElementById("upload-error");
+    if (state.fileName) {
+      fileNameEl.classList.remove("hidden");
+      fileNameEl.innerHTML = 'Ultimo file: <span class="text-slate-200"></span>';
+      fileNameEl.querySelector("span").textContent = state.fileName;
+    }
+    if (errMsg) { errEl.classList.remove("hidden"); errEl.textContent = errMsg; }
+    fileInput.addEventListener("change", e => {
+      const f = e.target.files && e.target.files[0];
+      if (f) handleFile(f);
+      e.target.value = "";
+    });
+    ["dragenter","dragover"].forEach(ev =>
+      dropzone.addEventListener(ev, e => { e.preventDefault(); dropzone.classList.add("bg-slate-800/60","border-teal-400"); dropzone.style.borderColor = TEAL; })
+    );
+    ["dragleave","drop"].forEach(ev =>
+      dropzone.addEventListener(ev, e => { e.preventDefault(); dropzone.style.borderColor = ""; })
+    );
+    dropzone.addEventListener("drop", e => {
+      const f = e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) handleFile(f);
+    });
+  }
+  function handleFile(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const json = JSON.parse(reader.result);
+        const parsed = parseQuiz(json);
+        state.source = parsed;
+        state.fileName = file.name;
+        startQuiz();
+      } catch (e) {
+        renderUpload(e && e.message ? "Errore: " + e.message : "Errore durante il caricamento.");
+      }
+    };
+    reader.onerror = () => renderUpload("Impossibile leggere il file.");
+    reader.readAsText(file);
+  }
+  function startQuiz() {
+    state.questions = shuffleQuiz(state.source);
+    state.index = 0;
+    state.selected = null;
+    state.revealed = false;
+    state.answers = [];
+    state.stage = "quiz";
+    renderQuiz();
+  }
+  function renderQuiz() {
+    clear();
+    const q = state.questions[state.index];
+    const total = state.questions.length;
+    const progress = Math.round(((state.index + (state.revealed ? 1 : 0)) / total) * 100);
+    const section = document.createElement("section");
+    section.className = "space-y-4 fade-in";
+    section.innerHTML = `
+      <div class="flex items-center justify-between text-xs text-slate-400">
+        <span>Domanda <span class="text-slate-200">${state.index+1}</span> di ${total}</span>
+        <span>${progress}%</span>
+      </div>
+      <div class="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+        <div class="h-full rounded-full transition-all duration-500" style="width:${progress}%; background:${TEAL};"></div>
+      </div>
+      <article class="relative rounded-2xl border border-slate-800/80 bg-slate-900/60 p-5 shadow-xl sm:p-6 pop-in">
+        <div class="mb-3 flex items-start justify-between gap-3">
+          <h2 class="pr-2 text-base font-semibold leading-snug sm:text-lg" id="q-text"></h2>
+          <span class="shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider"
+                style="background:rgba(44,198,192,.12); color:${TEAL}; border:1px solid rgba(44,198,192,.33);">
+            ${TYPE_LABEL[q.tipo]}
+          </span>
+        </div>
+        <div id="q-body"></div>
+        <div id="q-explain"></div>
+        <div id="q-next"></div>
+      </article>
+    `;
+    app.appendChild(section);
+    document.getElementById("q-text").textContent = q.domanda;
+    const body = document.getElementById("q-body");
+    if (q.tipo === "completamento") renderCompletamento(body, q);
+    else renderOptions(body, q);
+    if (state.revealed) renderExplanation(q);
+  }
+  function renderOptions(container, q) {
+    const list = document.createElement("div");
+    list.className = "mt-4 space-y-2.5";
+    q.opzioni.forEach((opt, i) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.disabled = state.revealed;
+      btn.className = "opt-btn w-full text-left rounded-xl border px-4 py-3 text-sm font-medium";
+      let extra = "";
+      if (!state.revealed) {
+        extra = "border-slate-800 bg-slate-800/40 hover:bg-slate-800/70";
+      } else if (i === q.correctIndex) {
+        extra = "border-emerald-500/60 bg-emerald-500/15 text-emerald-200";
+      } else if (i === state.selected) {
+        extra = "border-red-500/60 bg-red-500/15 text-red-200";
+      } else {
+        extra = "border-slate-800 bg-slate-800/30 text-slate-400";
+      }
+      btn.className += " " + extra;
+      btn.innerHTML = `<span class="mr-2 inline-flex h-6 w-6 items-center justify-center rounded-md bg-slate-950/70 text-xs font-bold">${String.fromCharCode(65+i)}</span>`;
+      btn.appendChild(document.createTextNode(opt));
+      btn.addEventListener("click", () => {
+        if (state.revealed) return;
+        state.selected = i;
+        state.revealed = true;
+        state.answers.push({ id: q.id, correct: i === q.correctIndex });
+        renderQuiz();
+      });
+      list.appendChild(btn);
+    });
+    container.appendChild(list);
+  }
+  function renderCompletamento(container, q) {
+    const wrap = document.createElement("div");
+    wrap.className = "mt-4 space-y-3";
+    wrap.innerHTML = `
+      <input id="ans-input" type="text" placeholder="Scrivi la tua risposta..." autocomplete="off"
+        class="ring-teal w-full rounded-xl border border-slate-800 bg-slate-800/40 px-4 py-3 text-sm outline-none transition-colors focus:bg-slate-800/70 disabled:opacity-70" />
+      <div id="ans-action"></div>
+    `;
+    container.appendChild(wrap);
+    const input = wrap.querySelector("#ans-input");
+    const action = wrap.querySelector("#ans-action");
+    function submit() {
+      const val = input.value;
+      if (!val.trim() || state.revealed) return;
+      const ok = checkCompletamento(val, q.keywords || []);
+      state.selected = val;
+      state.revealed = true;
+      state.answers.push({ id: q.id, correct: ok });
+      renderQuiz();
+    }
+    if (state.revealed) {
+      input.value = state.selected || "";
+      input.disabled = true;
+      const ok = checkCompletamento(state.selected || "", q.keywords || []);
+      const fb = document.createElement("div");
+      fb.className = "rounded-xl border px-4 py-3 text-sm " + (ok
+        ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-200"
+        : "border-red-500/60 bg-red-500/15 text-red-200");
+      fb.innerHTML = (ok ? "✓ Risposta corretta. " : "✗ Risposta errata. ") +
+        '<span class="opacity-80">Parola chiave: <span class="font-semibold"></span></span>';
+      fb.querySelector(".font-semibold").textContent = (q.keywords || []).join(" / ");
+      action.appendChild(fb);
+    } else {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn-teal w-full rounded-xl px-4 py-3 text-sm font-semibold transition-opacity disabled:opacity-50 disabled:cursor-not-allowed";
+      btn.textContent = "Verifica risposta";
+      btn.addEventListener("click", submit);
+      input.addEventListener("keydown", e => { if (e.key === "Enter") submit(); });
+      input.focus();
+      action.appendChild(btn);
+    }
+  }
+  function renderExplanation(q) {
+    const exp = document.getElementById("q-explain");
+    if (q.spiegazione) {
+      const box = document.createElement("div");
+      box.className = "mt-4 rounded-xl border border-slate-800 bg-slate-950/50 p-4 fade-in";
+      box.innerHTML = '<p class="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">Spiegazione</p><p class="text-sm leading-relaxed text-slate-200/90"></p>';
+      box.querySelector("p.text-sm").textContent = q.spiegazione;
+      exp.appendChild(box);
+    }
+    const nextWrap = document.getElementById("q-next");
+    const next = document.createElement("button");
+    next.type = "button";
+    next.className = "btn-teal mt-5 w-full rounded-xl px-4 py-3 text-sm font-semibold transition-opacity";
+    next.textContent = (state.index + 1 >= state.questions.length) ? "Vedi risultati" : "Prossima domanda →";
+    next.addEventListener("click", () => {
+      if (state.index + 1 >= state.questions.length) {
+        state.stage = "results";
+        renderResults();
+      } else {
+        state.index += 1;
+        state.selected = null;
+        state.revealed = false;
+        renderQuiz();
+      }
+    });
+    nextWrap.appendChild(next);
+  }
+  function renderResults() {
+    clear();
+    const total = state.questions.length;
+    const correct = state.answers.filter(a => a.correct).length;
+    const pct = total > 0 ? Math.round((correct / total) * 100) : 0;
+    const sec = document.createElement("section");
+    sec.className = "rounded-2xl border border-slate-800/80 bg-slate-900/60 p-6 text-center shadow-xl sm:p-10 pop-in";
+    sec.innerHTML = `
+      <p class="text-xs font-semibold uppercase tracking-widest text-slate-400">Quiz completato</p>
+      <div class="mx-auto mt-4 text-6xl font-extrabold tracking-tight sm:text-7xl" style="color:${TEAL}">${pct}%</div>
+      <p class="mt-2 text-sm text-slate-400">Hai risposto correttamente a
+        <span class="font-semibold text-slate-200">${correct}/${total}</span> domande</p>
+      <div class="mx-auto mt-6 h-2 max-w-sm overflow-hidden rounded-full bg-slate-800">
+        <div class="h-full rounded-full transition-all duration-700" style="width:${pct}%; background:${TEAL};"></div>
+      </div>
+      <div class="mt-8 flex flex-col gap-3 sm:flex-row sm:justify-center">
+        <button id="btn-repeat" type="button" class="btn-teal rounded-xl px-5 py-3 text-sm font-semibold transition-opacity">Ripeti Quiz</button>
+        <button id="btn-new" type="button" class="rounded-xl border border-slate-800 bg-slate-800/50 px-5 py-3 text-sm font-semibold hover:bg-slate-800 transition-colors">Carica un altro file</button>
+      </div>
+    `;
+    app.appendChild(sec);
+    document.getElementById("btn-repeat").addEventListener("click", startQuiz);
+    document.getElementById("btn-new").addEventListener("click", () => {
+      state.stage = "upload";
+      state.questions = [];
+      state.source = [];
+      state.fileName = "";
+      state.answers = [];
+      renderUpload();
+    });
+  }
+  // ---------- Boot ----------
+  renderUpload();
+})();
+</script>
+</body>
+</html>
